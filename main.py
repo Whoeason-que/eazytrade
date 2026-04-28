@@ -1,6 +1,7 @@
-from abc import abstractmethod
+from abc import ABC, abstractmethod
 from typing import Dict, List
 from dataclasses import dataclass, field
+import math
 
 
 @dataclass
@@ -11,7 +12,7 @@ class PendingOrder:
     price: float
 
 
-# Independent capital account that can be used for both strategy and pool accounts.
+# Independent capital account that can be used for both pool and master accounts.
 @dataclass
 class IndepCapAccount:
     name: str
@@ -55,24 +56,34 @@ class IndepCapAccount:
         return errors
 
 
+# Strategy is NOT a capital account.
+# It only generates target positions for a given account equity.
 @dataclass
-class StrategyAccount(IndepCapAccount):
+class StrategyAccount:
+    name: str
     strategy_weight: float = 1.0
+    target_positions: Dict[str, int] = field(default_factory=dict)
 
     def rebalance_target(
         self,
-        weights: Dict[str, float]
+        weights: Dict[str, float],
+        equity: float,
+        prices: Dict[str, float],
     ):
-        eq = self.equity()
-
         target = {}
 
         for symbol, weight in weights.items():
-            price = self.prices[symbol]
-            shares = int(eq * weight / price / 100) * 100
-            target[symbol] = shares
+            price = prices[symbol]
 
-        self.set_target(target)
+            lots = math.floor(
+                equity * weight / price / 100
+            )
+            shares = lots * 100
+
+            if shares != 0:
+                target[symbol] = shares
+
+        self.target_positions = target
 
 
 @dataclass
@@ -94,8 +105,11 @@ class PoolAccount(IndepCapAccount):
 
     def aggregate_equity(self):
         return sum(
-            strategy.equity()
-            for strategy in self.strategies
+            strategy_weight * self.equity()
+            for strategy_weight in [
+                s.strategy_weight
+                for s in self.strategies
+            ]
         )
 
 
@@ -116,6 +130,7 @@ class MasterAccount(IndepCapAccount):
                 )
 
         self.target_positions = merged
+
     @abstractmethod
     def send_order(
         self,
@@ -198,6 +213,7 @@ class QMTMasterAccount(MasterAccount):
         print(
             f"Send order: {side} {qty} {symbol} @ {price}"
         )
+
     def get_pending_orders(self) -> List[PendingOrder]:
         return []
 
