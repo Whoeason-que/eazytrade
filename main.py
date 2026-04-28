@@ -8,7 +8,7 @@ import math
 class PendingOrder:
     symbol: str
     qty: int
-    side: str
+    side: str  # "BUY" | "SELL"
     price: float
 
 
@@ -50,6 +50,7 @@ class IndepCapAccount:
             target = self.target_positions.get(symbol, 0)
             current = self.virtual_positions.get(symbol, 0)
             delta = target - current
+
             if delta != 0:
                 errors[symbol] = delta
 
@@ -57,7 +58,7 @@ class IndepCapAccount:
 
 
 # Strategy is NOT a capital account.
-# It only generates target positions for a given account equity.
+# It only generates target positions.
 @dataclass
 class StrategyAccount:
     name: str
@@ -78,6 +79,7 @@ class StrategyAccount:
             lots = math.floor(
                 equity * weight / price / 100
             )
+
             shares = lots * 100
 
             if shares != 0:
@@ -104,19 +106,20 @@ class PoolAccount(IndepCapAccount):
         self.target_positions = merged
 
     def aggregate_equity(self):
-        return sum(
-            strategy_weight * self.equity()
-            for strategy_weight in [
-                s.strategy_weight
-                for s in self.strategies
-            ]
+        return self.cash + sum(
+            self.equity() * s.strategy_weight
+            for s in self.strategies
         )
 
 
-class MasterAccount(IndepCapAccount):
-    def __init__(self):
-        self.pools = []
-        self.threshold = 100
+class MasterAccount(ABC):
+    def __init__(self, threshold: int = 100):
+        self.pools: List[PoolAccount] = []
+        self.threshold = threshold
+        self.target_positions: Dict[str, int] = {}
+
+    def add_pool(self, pool: PoolAccount):
+        self.pools.append(pool)
 
     def aggregate_from_pools(self):
         merged = {}
@@ -153,11 +156,12 @@ class MasterAccount(IndepCapAccount):
     def get_prices(self) -> Dict[str, float]:
         pass
 
-    def pending_exposure(self):
+    def pending_exposure(self) -> Dict[str, int]:
         exposure = {}
 
         for order in self.get_pending_orders():
             sign = 1 if order.side == "BUY" else -1
+
             exposure[order.symbol] = (
                 exposure.get(order.symbol, 0)
                 + sign * order.qty
@@ -165,26 +169,33 @@ class MasterAccount(IndepCapAccount):
 
         return exposure
 
-    def reconcile(
-        self,
-        account: IndepCapAccount
-    ):
+    def reconcile(self):
+        self.aggregate_from_pools()
+
         real_positions = self.get_positions()
         prices = self.get_prices()
         pending = self.pending_exposure()
 
-        account.sync_real_positions(real_positions)
-        account.update_prices(prices)
+        all_symbols = (
+            set(self.target_positions)
+            | set(real_positions)
+        )
 
-        errors = account.position_error()
+        for symbol in all_symbols:
+            target = self.target_positions.get(symbol, 0)
+            current = real_positions.get(symbol, 0)
 
-        for symbol, delta in errors.items():
+            delta = target - current
+
             effective = delta - pending.get(symbol, 0)
 
             if abs(effective) < self.threshold:
                 continue
 
-            price = prices[symbol]
+            price = prices.get(symbol)
+
+            if price is None:
+                continue
 
             if effective > 0:
                 self.send_order(
@@ -222,3 +233,76 @@ class QMTMasterAccount(MasterAccount):
 
     def get_prices(self) -> Dict[str, float]:
         return {}
+
+class MockMasterAccount(MasterAccount):
+    def __init__(self, threshold: int = 100):
+        super().__init__(threshold)
+        self.mock_positions: Dict[str, int] = {}
+        self.mock_prices: Dict[str, float] = {}
+        self.mock_pending: List[PendingOrder] = []
+
+    def send_order(
+        self,
+        symbol: str,
+        qty: int,
+        price: float,
+        side: str,
+    ) -> None:
+        print(
+            f"Send order: {side} {qty} {symbol} @ {price}"
+        )
+
+        self.mock_pending.append(
+            PendingOrder(
+                symbol=symbol,
+                qty=qty,
+                side=side,
+                price=price,
+            )
+        )
+
+    def get_pending_orders(self) -> List[PendingOrder]:
+        return self.mock_pending
+
+    def get_positions(self) -> Dict[str, int]:
+        return self.mock_positions
+
+    def get_prices(self) -> Dict[str, float]:
+        return self.mock_prices
+
+if __name__ == "__main__":
+    master = MockMasterAccount(threshold=100)
+
+    pool1 = PoolAccount(
+        name="Pool1",
+        cash=1_000_000,
+    )
+
+    strategy1 = StrategyAccount(
+        name="Strategy1",
+        strategy_weight=0.6,
+    )
+
+    strategy2 = StrategyAccount(
+        name="Strategy2",
+        strategy_weight=0.4,
+    )
+
+    pool1.strategies.append(strategy1)
+    pool1.strategies.append(strategy2)
+
+    master.add_pool(pool1)
+
+    strategy1.rebalance_target(
+        weights={"AAPL": 0.5, "MSFT": 0.5},
+        equity=pool1.equity(),
+        prices={"AAPL": 150, "MSFT": 250},
+    )
+
+    strategy2.rebalance_target(
+        weights={"GOOG": 0.7, "AMZN": 0.3},
+        equity=pool1.equity(),
+        prices={"GOOG": 2800, "AMZN": 3400},
+    )
+
+    master.reconcile()
