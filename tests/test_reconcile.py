@@ -1,8 +1,7 @@
-from dataclasses import dataclass
 from typing import Dict, List
 
 
-from eazytrade.core.models import *
+from eazytrade.core import *
 
 
 class MockMasterAccount(MasterAccount):
@@ -35,8 +34,7 @@ class MockMasterAccount(MasterAccount):
             sign = 1 if order.side == "BUY" else -1
 
             self._positions[order.symbol] = (
-                self._positions.get(order.symbol, 0)
-                + sign * fill_qty
+                self._positions.get(order.symbol, 0) + sign * fill_qty
             )
 
             if remain_qty >= 100:
@@ -65,9 +63,7 @@ class MockMasterAccount(MasterAccount):
             price=price,
         )
 
-        print(
-            f"[SEND] {side} {qty} {symbol} @ {price}"
-        )
+        print(f"[SEND] {side} {qty} {symbol} @ {price}")
 
         self.sent_orders.append(order)
         self._pending.append(order)

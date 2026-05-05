@@ -41,10 +41,7 @@ class IndepCapAccount:
 
     def position_error(self) -> Dict[str, int]:
         errors = {}
-        all_symbols = (
-            set(self.target_positions)
-            | set(self.virtual_positions)
-        )
+        all_symbols = set(self.target_positions) | set(self.virtual_positions)
 
         for symbol in all_symbols:
             target = self.target_positions.get(symbol, 0)
@@ -76,9 +73,7 @@ class StrategyAccount:
         for symbol, weight in weights.items():
             price = prices[symbol]
 
-            lots = math.floor(
-                equity * weight / price / 100
-            )
+            lots = math.floor(equity * weight / price / 100)
 
             shares = lots * 100
 
@@ -90,25 +85,20 @@ class StrategyAccount:
 
 @dataclass
 class PoolAccount(IndepCapAccount):
-    strategies: List[StrategyAccount] = field(
-        default_factory=list
-    )
+    strategies: List[StrategyAccount] = field(default_factory=list)
 
     def aggregate_targets(self):
         merged = {}
 
         for strategy in self.strategies:
             for symbol, qty in strategy.target_positions.items():
-                merged[symbol] = (
-                    merged.get(symbol, 0) + qty
-                )
+                merged[symbol] = merged.get(symbol, 0) + qty
 
         self.target_positions = merged
 
     def aggregate_equity(self):
         return self.cash + sum(
-            self.equity() * s.strategy_weight
-            for s in self.strategies
+            self.equity() * s.strategy_weight for s in self.strategies
         )
 
 
@@ -128,9 +118,7 @@ class MasterAccount(ABC):
             pool.aggregate_targets()
 
             for symbol, qty in pool.target_positions.items():
-                merged[symbol] = (
-                    merged.get(symbol, 0) + qty
-                )
+                merged[symbol] = merged.get(symbol, 0) + qty
 
         self.target_positions = merged
 
@@ -162,10 +150,7 @@ class MasterAccount(ABC):
         for order in self.get_pending_orders():
             sign = 1 if order.side == "BUY" else -1
 
-            exposure[order.symbol] = (
-                exposure.get(order.symbol, 0)
-                + sign * order.qty
-            )
+            exposure[order.symbol] = exposure.get(order.symbol, 0) + sign * order.qty
 
         return exposure
 
@@ -176,10 +161,7 @@ class MasterAccount(ABC):
         prices = self.get_prices()
         pending = self.pending_exposure()
 
-        all_symbols = (
-            set(self.target_positions)
-            | set(real_positions)
-        )
+        all_symbols = set(self.target_positions) | set(real_positions)
 
         for symbol in all_symbols:
             target = self.target_positions.get(symbol, 0)

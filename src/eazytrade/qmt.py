@@ -1,5 +1,6 @@
 from typing import Dict, List
-from eazytrade.core.models import MasterAccount, PendingOrder
+from eazytrade.core import MasterAccount, PendingOrder
+
 
 class QMTMasterAccount(MasterAccount):
     def send_order(
@@ -9,9 +10,7 @@ class QMTMasterAccount(MasterAccount):
         price: float,
         side: str,
     ) -> None:
-        print(
-            f"Send order: {side} {qty} {symbol} @ {price}"
-        )
+        print(f"Send order: {side} {qty} {symbol} @ {price}")
 
     def get_pending_orders(self) -> List[PendingOrder]:
         return []
