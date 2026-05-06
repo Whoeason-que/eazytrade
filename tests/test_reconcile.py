@@ -1,7 +1,12 @@
+import pytest
 from typing import Dict, List
 
-
-from eazytrade.core import *
+from eazytrade.core import (
+    MasterAccount,
+    PendingOrder,
+    PoolAccount,
+    StrategyAccount,
+)
 
 
 class MockMasterAccount(MasterAccount):
@@ -78,36 +83,69 @@ class MockMasterAccount(MasterAccount):
         return self._prices
 
 
-def run_test():
-    print("=" * 60)
-    print("开始模拟测试")
-    print("=" * 60)
-
-    master = MockMasterAccount()
-
-    # 创建pool
-    pool = PoolAccount(
-        name="pool_alpha",
-        cash=400000,
-    )
-
-    # 创建两个策略
-    s1 = StrategyAccount(name="strategy_smallcap")
-    s2 = StrategyAccount(name="strategy_reversal")
-
-    prices = {
+@pytest.fixture
+def prices() -> Dict[str, float]:
+    return {
         "600519": 1600.0,
         "000001": 10.0,
     }
 
-    # 策略1：50%茅台
+
+@pytest.fixture
+def master_account() -> MockMasterAccount:
+    master = MockMasterAccount()
+    return master
+
+
+@pytest.fixture
+def pool_account() -> PoolAccount:
+    pool = PoolAccount(
+        name="pool_alpha",
+        cash=400000,
+    )
+    return pool
+
+
+def test_strategy_rebalance(prices):
+    s1 = StrategyAccount(name="strategy_smallcap")
+
+    # 200,000 equity, 50% weight -> 100,000 target.
+    # Price is 1600.0, 100000 / 1600 = 62.5 shares.
+    # Floor to nearest 100 shares -> 0 shares since 62.5 < 100.
     s1.rebalance_target(
         weights={"600519": 0.5},
         equity=200000,
         prices=prices,
     )
+    assert s1.target_positions.get("600519", 0) == 0
 
-    # 策略2：50%平安银行
+    s2 = StrategyAccount(name="strategy_reversal")
+    # 200,000 equity, 50% weight -> 100,000 target.
+    # Price is 10.0, 100000 / 10 = 10000 shares.
+    # Floor to nearest 100 shares -> 100 lots -> 10000 shares.
+    s2.rebalance_target(
+        weights={"000001": 0.5},
+        equity=200000,
+        prices=prices,
+    )
+    assert s2.target_positions.get("000001", 0) == 10000
+
+
+def test_reconcile_full_flow(master_account, pool_account, prices):
+    master = master_account
+    pool = pool_account
+
+    s1 = StrategyAccount(name="strategy_smallcap")
+    s2 = StrategyAccount(name="strategy_reversal")
+
+    # To ensure 600519 generates an order, let's give it more weight/equity
+    # 320,000 * 1.0 = 320,000. 320,000 / 1600 = 200 shares.
+    s1.rebalance_target(
+        weights={"600519": 1.0},
+        equity=320000,
+        prices=prices,
+    )
+
     s2.rebalance_target(
         weights={"000001": 0.5},
         equity=200000,
@@ -117,46 +155,81 @@ def run_test():
     pool.strategies.extend([s1, s2])
     master.add_pool(pool)
 
-    # 初始市场
     master.set_market(
         positions={},
         prices=prices,
     )
 
-    print("\n--- 第一次对账 ---")
+    # --- First reconcile ---
     master.reconcile()
 
-    print("\n当前挂单:")
-    print(master.get_pending_orders())
+    pending = master.get_pending_orders()
+    assert len(pending) == 2
 
-    print("\n--- 模拟50%部分成交 ---")
+    symbols = {p.symbol for p in pending}
+    assert symbols == {"600519", "000001"}
+
+    # --- Simulate 50% fill ---
     master.simulate_partial_fill(fill_ratio=0.5)
 
-    print("当前持仓:")
-    print(master.get_positions())
+    positions = master.get_positions()
+    assert positions.get("600519") == 100
+    assert positions.get("000001") == 5000
 
-    print("\n--- 第二次对账（自动补单） ---")
+    # Check pending orders after 50% fill
+    pending = master.get_pending_orders()
+    assert len(pending) == 2
+    for p in pending:
+        if p.symbol == "600519":
+            assert p.qty == 100
+        elif p.symbol == "000001":
+            assert p.qty == 5000
+
+    # --- Second reconcile (Automatic adjustments) ---
     master.reconcile()
 
-    print("\n当前挂单:")
-    print(master.get_pending_orders())
+    # We shouldn't send new orders because pending orders cover the gap
+    assert len(master.get_pending_orders()) == 2
 
-    print("\n--- 再次全部成交 ---")
+    # --- Fully fill the rest ---
     master.simulate_partial_fill(fill_ratio=1.0)
 
-    print("最终持仓:")
-    print(master.get_positions())
+    positions = master.get_positions()
+    assert positions.get("600519") == 200
+    assert positions.get("000001") == 10000
+    assert len(master.get_pending_orders()) == 0
 
-    print("\n--- 最终对账 ---")
+    # --- Final reconcile ---
+    master.reconcile()
+    assert len(master.get_pending_orders()) == 0
+
+
+def test_reconcile_sell_flow(master_account, pool_account, prices):
+    master = master_account
+    pool = pool_account
+
+    s1 = StrategyAccount(name="strategy_sell")
+
+    # Target 0
+    s1.rebalance_target(
+        weights={},
+        equity=200000,
+        prices=prices,
+    )
+
+    pool.strategies.extend([s1])
+    master.add_pool(pool)
+
+    # We currently have 500 shares of 000001
+    master.set_market(
+        positions={"000001": 500},
+        prices=prices,
+    )
+
     master.reconcile()
 
-    print("\n最终挂单:")
-    print(master.get_pending_orders())
-
-    print("=" * 60)
-    print("测试结束")
-    print("=" * 60)
-
-
-if __name__ == "__main__":
-    run_test()
+    pending = master.get_pending_orders()
+    assert len(pending) == 1
+    assert pending[0].symbol == "000001"
+    assert pending[0].side == "SELL"
+    assert pending[0].qty == 500
